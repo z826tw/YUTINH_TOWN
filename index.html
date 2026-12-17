@@ -3526,8 +3526,38 @@ function drawBlessCrown(ctx, x, y, sc = 1) {          // （沿用舊名）現�
   ctx.restore();
 }
 // 皇冠要「戴」在頭上：畫人物時偷看那張圖實際畫在哪裡，找出最上面有顏色的地方（頭頂/髮頂），皇冠底部就蓋在那裡
-const _headTopCache = new WeakMap();
+const _headTopCache = new WeakMap(), _faceTopCache = new WeakMap();
+let _faceMode = false;
+const FACE_HEAD = new Set(['lu', 'chenguan', 'yumei', 'yuxuan']);   // 舉旗子、跳舞的人：手/旗子會跑到頭上面，改用「臉」來找頭頂
+// 找臉（最大的膚色區塊），再從臉往上找髮頂；旗子、舉高的手、音符都在臉的左右或更上方，不會被算進去
+function faceHeadTop(im) {
+  let r = _faceTopCache.get(im); if (r) return r;
+  const w0 = im.naturalWidth || im.width, h0 = im.naturalHeight || im.height;
+  r = null;
+  try {
+    const k = Math.min(1, 120 / w0), w = Math.max(1, Math.round(w0 * k)), h = Math.max(1, Math.round(h0 * k));
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0, w, h);
+    const d = g.getImageData(0, 0, w, h).data, A = (x, y) => d[(y * w + x) * 4 + 3];
+    const skin = new Uint8Array(w * h);
+    for (let i = 0; i < w * h; i++) { const R = d[i * 4], G = d[i * 4 + 1], B = d[i * 4 + 2], a = d[i * 4 + 3]; if (a > 100 && R > 190 && G > 140 && B > 105 && R > G && G > B && R - B >= 38) skin[i] = 1; }
+    const seen = new Uint8Array(w * h); let best = null;
+    for (let i = 0; i < w * h; i++) if (skin[i] && !seen[i]) {
+      let n = 0, x0 = w, x1 = 0, y0 = h; const st = [i]; seen[i] = 1;
+      while (st.length) { const j = st.pop(), x = j % w, y = (j / w) | 0; n++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y;
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const nx = x + dx, ny = y + dy; if (nx >= 0 && nx < w && ny >= 0 && ny < h) { const q = ny * w + nx; if (skin[q] && !seen[q]) { seen[q] = 1; st.push(q); } } } }
+      if (!best || n > best.n) best = { n, x0, x1, y0 };
+    }
+    if (best && best.n >= 12) {
+      let top = best.y0;
+      for (let x = best.x0; x <= best.x1; x++) { let y = best.y0; while (y > 0 && A(x, y - 1) > 60) y--; if (y < top) top = y; }
+      r = { fy: top / h, fx: (best.x0 + best.x1 + 1) / 2 / w };
+    }
+  } catch (e) {}
+  _faceTopCache.set(im, r || false); return r || false;
+}
 function spriteHeadTop(im) {
+  if (_faceMode) { const f = faceHeadTop(im); if (f) return f; }
   let r = _headTopCache.get(im); if (r) return r;
   const w0 = im.naturalWidth || im.width, h0 = im.naturalHeight || im.height;
   r = { fy: 0.08, fx: 0.5 };
@@ -3566,7 +3596,9 @@ function trackHeadTop(ctx, fn) {
 }
 function drawTownNpc(ctx, npc) {
   if (!GameState.blessSeen[npc.id]) { drawTownNpcBase(ctx, npc); return; }
+  _faceMode = FACE_HEAD.has(npc.id);
   const h = trackHeadTop(ctx, () => drawTownNpcBase(ctx, npc));
+  _faceMode = false;
   drawBlessCrown(ctx, h ? h.x : npc.x, h ? h.y + 3 : npc.y - 32, 1);
 }
 function drawTownNpcBase(ctx, npc) {
@@ -3872,6 +3904,7 @@ function bvThumb(src, maxH, mb) {
 }
 function closeBlessingVideo() {
   const ov = document.getElementById('bv-overlay'); if (!ov) return;
+  if ((ov.dataset.src || '').includes('latte')) GameState.blessSeen.dog = true;   // 看完拿鐵的影片，狗狗頭上才有生日帽
   ov.remove();
   try { if (document.fullscreenElement) document.exitFullscreen(); } catch (e) {}
   resumeBgm();
@@ -3881,7 +3914,7 @@ function openBlessingVideo(src) {
   SoundEngine.sfxClick && SoundEngine.sfxClick();
   try { SoundEngine.stopBgm(); } catch (e) {}
   const ov = document.createElement('div');
-  ov.id = 'bv-overlay';
+  ov.id = 'bv-overlay'; ov.dataset.src = src;
   ov.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#000;display:flex;align-items:center;justify-content:center';
   ov.innerHTML = `<video src="${src}" poster="${src.replace(/\.mp4$/, '_poster.jpg')}" controls autoplay playsinline style="width:100%;height:100%;object-fit:contain;background:#000"></video>
     <button style="position:absolute;top:max(12px,env(safe-area-inset-top));right:12px;width:44px;height:44px;border-radius:50%;border:2px solid #fff;background:rgba(0,0,0,.55);color:#fff;font-size:22px;font-weight:900;line-height:1">✕</button>`;
@@ -4556,14 +4589,14 @@ function updateTownPets(dt) {
 function townPetAt(mx, my) { return TOWN_PETS.find(p => petVisibleTown(p) && Math.hypot(mx - p.x, my - (p.y - 10)) <= 18); }
 
 function openPetModal(pet) {
-  GameState.blessSeen[pet] = true;
+  if (pet === 'cat') GameState.blessSeen[pet] = true;
   SoundEngine.sfxClick();
   const isCat = pet === 'cat';
   infoModal({
     icon: isCat ? '🐱' : '🐶', title: isCat ? '小貓・Luma' : '小狗・拿鐵', titleCls: 'text-lg font-black text-[#3b2417] mb-1',
     body: isCat
       ? `${bvThumb('media/luma.mp4', '34vh', '10px')}喵 喵 喵喵喵 喵喵喵喵 喵喵 🎂`
-      : bvThumb('media/latte.mp4', '42vh', '0'),
+      : (GameState.indoorMode === 'home' ? bvThumb('media/latte.mp4', '42vh', '0') : '汪 汪 汪汪汪 汪汪汪汪 汪汪 🎂'),
     bodyCls: 'text-sm font-bold text-[#5c3d2e] leading-relaxed mb-4', btn: '摸摸頭 💕'
   });
 }
@@ -6074,7 +6107,7 @@ function startCatchGame() {
   };
   MAP.onload = buildLayers; if (MAP.complete && MAP.naturalWidth) buildLayers();
   const GH = 150;                                  // 宇婷圖高度
-  const SPD = Math.min(1.6, CH / 380);              // 螢幕越高，掉落速度跟著加快一點，手感才一致
+  const SPD = Math.min(1.6, CH / 380) * 1.5;    // 整體掉落速度 ×1.5（比原本快 0.5 倍）              // 螢幕越高，掉落速度跟著加快一點，手感才一致
   const ctx = cv.getContext('2d');
   ctx.setTransform(2, 0, 0, 2, 0, 0);
   const LX = 46, RX = 294;                          // 左右兩根柱子之間才是遊戲範圍
