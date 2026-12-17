@@ -3307,7 +3307,7 @@ function drawTownResident(ctx, npc) {
     if (!getTownArt(k)) return false;
     if (isFan) townArt(ctx, 'blanket', 368, 625);              // 野餐墊先畫（跟著第一位）
     const bob = Math.sin(t * 2.6 + npc.x * 0.1) * 1.2;
-    townArt(ctx, k, npc.x, npc.y + 17 + bob, false, Math.sin(t * 1.5 + npc.x * 0.2) * 0.035, 1.28);
+    townArt(ctx, k, npc.x, npc.y + 17 + bob, false, Math.sin(t * 1.5 + npc.x * 0.2) * 0.035, 1.0);
     if (!isFan) {                                              // 小物最後畫（第二位之後），蓋在兩個人上面
       townArt(ctx, 'basket', 334, 625); townArt(ctx, 'sandwich', 368, 622); townArt(ctx, 'fruit', 384, 620);
       townArt(ctx, 'drink', 355, 624); townArt(ctx, 'chips', 394, 624); townArt(ctx, 'cakep', 409, 622);
@@ -3511,22 +3511,63 @@ function drawPerformer(ctx, npc) {
   return true;
 }
 // 已點開過生日祝福的角色，頭上顯示小皇冠
-function drawBlessCrown(ctx, x, y, sc = 1) {
-  const bob = Math.sin((GameState.animTick || 0) * 2.2 + x * 0.05) * 0.8 * sc;
-  ctx.save(); ctx.translate(x, y + bob); ctx.scale(sc, sc);
-  ctx.lineJoin = 'round'; ctx.lineWidth = 1.3; ctx.strokeStyle = '#583522'; ctx.fillStyle = '#F6C453';
-  ctx.beginPath();
-  ctx.moveTo(-7, 0); ctx.lineTo(-8, -8); ctx.lineTo(-3.6, -4); ctx.lineTo(0, -10); ctx.lineTo(3.6, -4); ctx.lineTo(8, -8); ctx.lineTo(7, 0); ctx.closePath();
-  ctx.fill(); ctx.stroke();
-  ctx.fillStyle = '#F28FAE';
-  ctx.beginPath(); ctx.arc(0, -3, 1.5, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = '#fff';
-  [[-8, -8], [0, -10], [8, -8]].forEach(([a, b]) => { ctx.beginPath(); ctx.arc(a, b, 1.1, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); });
+function drawBlessCrown(ctx, x, y, sc = 1) {          // （沿用舊名）現在畫的是小小的生日帽，底部貼在頭頂
+  ctx.save(); ctx.translate(x, y); ctx.rotate(0.12); ctx.scale(sc * 0.9, sc * 0.9);
+  ctx.lineJoin = 'round'; ctx.lineWidth = 1.1; ctx.strokeStyle = '#583522';
+  ctx.beginPath(); ctx.moveTo(-4.6, 0); ctx.lineTo(4.6, 0); ctx.lineTo(0, -11.5); ctx.closePath();
+  ctx.fillStyle = '#F28FAE'; ctx.fill();
+  ctx.save(); ctx.clip();
+  ctx.fillStyle = '#FFF1D6';
+  ctx.fillRect(-6, -7.6, 12, 1.9); ctx.fillRect(-6, -3.2, 12, 1.9);
+  ctx.restore();
+  ctx.beginPath(); ctx.moveTo(-4.6, 0); ctx.lineTo(4.6, 0); ctx.lineTo(0, -11.5); ctx.closePath(); ctx.stroke();
+  ctx.fillStyle = '#F6C453';
+  ctx.beginPath(); ctx.arc(0, -11.6, 2, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
   ctx.restore();
 }
+// 皇冠要「戴」在頭上：畫人物時偷看那張圖實際畫在哪裡，找出最上面有顏色的地方（頭頂/髮頂），皇冠底部就蓋在那裡
+const _headTopCache = new WeakMap();
+function spriteHeadTop(im) {
+  let r = _headTopCache.get(im); if (r) return r;
+  const w0 = im.naturalWidth || im.width, h0 = im.naturalHeight || im.height;
+  r = { fy: 0.08, fx: 0.5 };
+  try {
+    const k = Math.min(1, 120 / w0), w = Math.max(1, Math.round(w0 * k)), h = Math.max(1, Math.round(h0 * k));
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0, w, h);
+    const d = g.getImageData(0, 0, w, h).data;
+    let top = -1;
+    for (let y = 0; y < h && top < 0; y++) { let n = 0; for (let x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 60) n++; if (n >= 2) top = y; }
+    if (top >= 0) {
+      let sx = 0, n = 0;
+      for (let y = top; y < Math.min(h, top + Math.max(3, Math.round(h * 0.06))); y++) for (let x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 60) { sx += x; n++; }
+      r = { fy: top / h, fx: n ? sx / n / w : 0.5 };
+    }
+  } catch (e) {}
+  _headTopCache.set(im, r); return r;
+}
+function trackHeadTop(ctx, fn) {
+  const base = ctx.getTransform(); let inv = null; try { inv = base.inverse(); } catch (e) {}
+  let found = null;
+  ctx.drawImage = function (im, ...a) {
+    if (!found && inv && im && (im.naturalWidth || im.width) && a.length >= 4) {
+      let dx, dy, dw, dh;
+      if (a.length >= 8) [, , , , dx, dy, dw, dh] = a; else [dx, dy, dw, dh] = a;
+      if (dh >= 18 && dh >= dw * 0.75) {                       // 略過野餐墊之類扁平的東西
+        const t = spriteHeadTop(im), m = ctx.getTransform();
+        const p = m.transformPoint({ x: dx + dw * t.fx, y: dy + dh * t.fy });
+        found = inv.transformPoint(p);
+      }
+    }
+    return CanvasRenderingContext2D.prototype.drawImage.call(ctx, im, ...a);
+  };
+  try { fn(); } finally { delete ctx.drawImage; }
+  return found;
+}
 function drawTownNpc(ctx, npc) {
-  drawTownNpcBase(ctx, npc);
-  if (GameState.blessSeen[npc.id]) drawBlessCrown(ctx, npc.x, npc.y - 35, 1);
+  if (!GameState.blessSeen[npc.id]) { drawTownNpcBase(ctx, npc); return; }
+  const h = trackHeadTop(ctx, () => drawTownNpcBase(ctx, npc));
+  drawBlessCrown(ctx, h ? h.x : npc.x, h ? h.y + 3 : npc.y - 32, 1);
 }
 function drawTownNpcBase(ctx, npc) {
   const info = CHARACTER_DATA[npc.id];
@@ -4486,6 +4527,11 @@ function updatePet(p, dt, frozen, pathFn, randomSpot, speed = 0.8) {
   p.t = 0; p.dir = 'down';
 }
 function drawPetSprite(ctx, p) {
+  if (!GameState.blessSeen[p.id]) { drawPetSpriteBase(ctx, p); return; }
+  const h = trackHeadTop(ctx, () => drawPetSpriteBase(ctx, p));
+  if (h) drawBlessCrown(ctx, h.x, h.y + 2, 0.8);
+}
+function drawPetSpriteBase(ctx, p) {
   const A = PET_ART[p.id];
   if (p.t == null) p.t = 0; if (!p.state) p.state = 'stand'; if (p.anim == null) p.anim = 0; if (!p.dir) p.dir = 'down';
   let k, i;
@@ -4499,7 +4545,6 @@ function drawPetSprite(ctx, p) {
   ctx.beginPath(); ctx.ellipse(p.x, p.y - 1, Math.min(w * 0.4, 12 * ps), 2.6 * ps, 0, 0, Math.PI * 2); ctx.fill();
   ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(im, p.x - w / 2, p.y - h, w, h);
-  if (GameState.blessSeen[p.id]) drawBlessCrown(ctx, p.x, p.y - h - 1, 0.8);
 }
 function updateTownPets(dt) {
   const modalOpen = !$('modal-backdrop').classList.contains('hidden');
@@ -4682,8 +4727,9 @@ function drawHomeItem(ctx, k, cx, bottom) {
   ctx.drawImage(im, cx - w / 2, bottom - h, w, h);
 }
 function drawHomeFamilyPerson(ctx, f) {
-  drawHomeFamilyBase(ctx, f);
-  if (GameState.blessSeen[f.id]) drawBlessCrown(ctx, f.x, f.y - (f.sitting ? 62 : 72), 1.2);
+  if (!GameState.blessSeen[f.id]) { drawHomeFamilyBase(ctx, f); return; }
+  const h = trackHeadTop(ctx, () => drawHomeFamilyBase(ctx, f));
+  if (h) drawBlessCrown(ctx, h.x, h.y + 4, 1.2);
 }
 function drawHomeFamilyBase(ctx, f) {
   const sc = 1.3;
@@ -5109,8 +5155,8 @@ function drawDinnerRoom(ctx) {
     const SEQ = (s.id === 'kai' || s.id === 'boki') ? SEQ5 : SEQ4;
     const idx = SEQ[(((Math.floor(GameState.animTick * 0.5 + i * 1.7) % 6) + 6) % 6)];
     const sc = (s.id === 'kai' || s.id === 'boki') ? 1.4 : 1.08;
-    dinnerSprite(ctx, s.id + idx, s.x, s.bottom, sc);
-    if (GameState.blessSeen[s.id] && DINNER_ASSETS[s.id + idx]) drawBlessCrown(ctx, s.x, s.bottom - DINNER_ASSETS[s.id + idx][2] * sc + 2, 1.2);
+    const h = GameState.blessSeen[s.id] ? trackHeadTop(ctx, () => dinnerSprite(ctx, s.id + idx, s.x, s.bottom, sc)) : (dinnerSprite(ctx, s.id + idx, s.x, s.bottom, sc), null);
+    if (h) drawBlessCrown(ctx, h.x, h.y + 4, 1.2);
   };
   DINNER_SEATS.forEach((s, i) => { if (s.id !== 'boki' && s.id !== 'kai') seatDraw(s, i); });
   // 小圓桌（遮住中間四位的下半身）
